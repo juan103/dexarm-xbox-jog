@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+# Per-machine direction settings written by the jog window
+dexarm_directions.json
+# Original download
+*.zip
