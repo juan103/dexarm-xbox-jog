@@ -22,6 +22,7 @@ It's one Python file (`dexarm_pad.py`) that you can run as a program or import a
 - [Troubleshooting](#troubleshooting)
 - [Tests](#tests)
 - [References](#references)
+- [License](#license)
 
 ---
 
@@ -256,3 +257,7 @@ The tests use a scripted fake serial port and cover these areas, with no hardwar
 - [Rotrics DexArm firmware (Marlin fork), `M_dexarm.cpp`](https://github.com/Rotrics-Dev/Marlin_For_DexArm/blob/DexArm_Dev/Marlin/src/gcode/control/M_dexarm.cpp)
 - [Rotrics DexArm API and serial settings](https://github.com/Rotrics-Dev/DexArm_API)
 - [pygame SDL2 game controller API](https://www.pygame.org/docs/ref/sdl2_controller.html)
+
+## License
+
+[MIT](LICENSE)
