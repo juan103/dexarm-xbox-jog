@@ -16,6 +16,7 @@ It's one Python file (`dexarm_pad.py`) that you can run as a program or import a
 - [Directions: where you stand (`--mount`)](#directions-where-you-stand---mount)
 - [Command-line options](#command-line-options)
 - [Using it from your own code](#using-it-from-your-own-code)
+- [Scanning between two points](#scanning-between-two-points-dexarm_scanpy)
 - [How motion works](#how-motion-works)
 - [Firmware notes](#firmware-notes)
 - [Safety](#safety)
@@ -202,6 +203,67 @@ if __name__ == "__main__":
 - **One serial owner:** keep a single owner of the arm's serial connection.
 - **Without hardware:** `run_pad(SimArm(), on_action)` uses the real gamepad with a simulated arm.
 - **Lower level:** the `DexArm` class provides `home()`, `position()`, `jog(delta, feed, wait=True)`, `settle()`, `acceleration()` and `set_acceleration()`. `operator_matrix()` and `transform()` expose the direction math.
+
+## Scanning between two points (`dexarm_scan.py`)
+
+Teach a START and an END with the gamepad, then let the arm visit equally spaced points on the line between them. At each point it stops at the taught height and at a number of height steps above it. At every stop it runs your script and **waits for it to finish** before moving on.
+
+It was written for a fibre probe on the arm with an FTIR controlled by a separate Python script, but the hook can be anything.
+
+**1. Teach** — jog as usual; **A** saves START, **B** saves END, **Esc** ends. The points go to `scan_points.json`.
+
+```powershell
+.\.venv\Scripts\python.exe dexarm_scan.py teach --port COM4
+```
+
+**2. Check the path** — prints every move; nothing moves.
+
+```powershell
+.\.venv\Scripts\python.exe dexarm_scan.py plan --points 5 --z-steps 3 --z-step 1
+```
+
+**3. Run** — without `--port` it runs on the simulated arm, which is a full dry run of your hook.
+
+```powershell
+.\.venv\Scripts\python.exe dexarm_scan.py run --points 5 --z-steps 3 --z-step 1 --hook example_hook.py
+.\.venv\Scripts\python.exe dexarm_scan.py run --port COM4 --points 5 --z-steps 3 --z-step 1 --hook my_ftir.py
+```
+
+On the real arm it prints the plan and waits for Enter. Run it in the same power-on session as `teach`, or add `--home` after a power cycle.
+
+**The path.** At each point: taught height (z0), then `--z-steps` steps of `--z-step` mm up. Sideways moves only happen at a clearance height: the highest stop of **both** the point being left and the point being approached, plus `--travel-lift`. That includes the first approach: wherever the arm is when you start, it lifts straight up, travels level, then descends. `plan` prints all of it.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--points N` | 5 | Stops along the line |
+| `--z-steps N` | 3 | Height steps at each point |
+| `--z-step MM` | 1 | Size of each height step; negative steps down |
+| `--no-ends` | | Only points strictly between START and END |
+| `--no-base` | | Skip the stop at the taught height |
+| `--travel-lift MM` | 0 | Extra clearance while travelling |
+| `--dwell S` | 0 | Wait at each stop before the hook, e.g. to let the fibre stop swinging |
+| `--speed-xy`, `--speed-z` | 10, 5 mm/s | Travel and height-move speeds |
+| `--start X Y Z`, `--end X Y Z` | saved | Override the taught points |
+| `--hook` | none | `script.py` or `module:function` |
+| `--hook-timeout S` | none | Abort if a hook script runs longer |
+| `--log FILE` | none | One JSON line per completed stop |
+
+**The hook.** A script is run as `python script.py <step-json>`; the same JSON is in the `DEXARM_STEP` environment variable. See [`example_hook.py`](example_hook.py).
+
+```json
+{"number": 5, "total": 20, "point_index": 1, "points": 5, "z_index": 0, "z_levels": 4,
+ "target": [10.0, 300.0, 0.0], "position": [10.0, 300.0, 0.0], "base": [10.0, 300.0, 0.0]}
+```
+
+- Exit code 0 continues. Any other exit code, an exception, a timeout or Ctrl+C **stops the scan and lifts the arm** straight up to the scan's highest height.
+- To stay in one Python process, pass `--hook mymodule:myfunction`; the function receives a `Step` object. Or call `run_scan(arm, start, end, ScanConfig(...), hook)` from your own code.
+- `position` is what the arm reports. On firmware without `M895` that is the commanded position.
+- The script runs unbuffered, in the directory you started the scan from, so relative paths in your script resolve there.
+- `--hook-timeout` stops the script itself; programs it launched may keep running.
+- With `--log`, each stop is written as it completes, and a failed stop is recorded too, so an aborted scan keeps its log.
+- After Ctrl+C the driver first waits for the move in progress to finish (the firmware cannot cancel a queued move), then lifts. If it prints `LIFT NOT CONFIRMED`, check the arm before doing anything else.
+
+There is no gamepad control during a run; the terminal's Ctrl+C is the software stop and the power switch is the emergency stop.
 
 ## How motion works
 

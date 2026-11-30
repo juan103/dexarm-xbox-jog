@@ -3,5 +3,8 @@ __pycache__/
 *.pyc
 # Per-machine direction settings written by the jog window
 dexarm_directions.json
+# Taught START/END points and scan logs
+scan_points.json
+*.jsonl
 # Original download
 *.zip

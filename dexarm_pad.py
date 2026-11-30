@@ -111,32 +111,57 @@ class DexArm:
         self.last_target = None
         self.position_cmd = "M895"
         self.busy_until = 0.0
+        self.awaiting = None  # Command whose "ok" has not been read yet (interrupted or timed out).
+        self._partial = bytearray()
+
+    def _messages(self, limit):
+        """Yield complete, non-empty reply lines until limit[0] (a mutable deadline)."""
+        while time.monotonic() < limit[0]:
+            self._partial.extend(self.stream.readline())
+            if not self._partial.endswith(b"\n"):
+                continue
+            msg = self._partial.decode("ascii", errors="replace").strip()
+            self._partial.clear()
+            if msg:
+                yield msg
+
+    def _finish_pending(self, timeout=60):
+        """Consume the reply of a command that was interrupted (Ctrl+C) or timed out.
+
+        Its "ok" would otherwise be read as the answer to the next command. For
+        M400 this also means waiting until the interrupted motion has finished.
+        """
+        pending = self.awaiting
+        for msg in self._messages([time.monotonic() + timeout]):
+            lower = msg.lower()
+            if lower == "ok" or lower.startswith("ok ") or lower == "start":
+                self.awaiting = None
+                return
+        raise TimeoutError(f"{pending} never completed; the serial link is out of step. "
+                           "Do not trust further motion: power-cycle the arm.")
 
     def command(self, line, timeout=4):
+        if self.awaiting:
+            self._finish_pending()
+        self.awaiting = line
         self.stream.write((line + "\n").encode("ascii"))
-        deadline = time.monotonic() + timeout
+        limit = [time.monotonic() + timeout]
         reply = []
-        partial = bytearray()
         failure = None
-        while time.monotonic() < deadline:
-            partial.extend(self.stream.readline())
-            if not partial.endswith(b"\n"):
-                continue
-            msg = partial.decode("ascii", errors="replace").strip()
-            partial.clear()
-            if not msg:
-                continue
+        for msg in self._messages(limit):
             lower = msg.lower()
             if lower == "start":  # Controller reset: no "ok" will follow.
+                self.awaiting = None
                 raise RuntimeError(f"{line}: {msg}")
             if failure is None and any(word in lower for word in (
                     "error", "unknown command", "unreachable", "out of range", "out of reach",
                     "resend", "beyond limit", "halted")):
                 # Keep reading so the trailing "ok" is not taken as the next reply.
                 failure = RuntimeError(f"{line}: {msg}")
-                deadline = min(deadline, time.monotonic() + 0.5)
+                limit[0] = min(limit[0], time.monotonic() + 0.5)
                 continue
             if lower == "ok" or lower.startswith("ok "):
+                self.awaiting = None
                 if failure:
                     raise failure
                 return "\n".join(reply)
@@ -199,13 +224,25 @@ class DexArm:
             now = time.monotonic()
             self.busy_until = max(now, self.busy_until) + math.dist(delta, (0, 0, 0)) / (feed_mm_min / 60)
 
+    def move_to(self, target, feed_mm_min):
+        """Absolute move to target (x, y, z); blocks until the arm has stopped."""
+        target = Position(*(round(float(v), 4) for v in target))
+        if not all(map(math.isfinite, target)) or not (math.isfinite(feed_mm_min) and feed_mm_min > 0):
+            raise ValueError(f"Invalid move: {target} at F{feed_mm_min}")
+        self.command("G90")  # Never assume absolute mode: another program may have left G91.
+        current = xyz(self.command("M114"))
+        self.command(f"G1 X{target.x:.4f} Y{target.y:.4f} Z{target.z:.4f} F{feed_mm_min:.2f}")
+        self.last_target = target
+        # Allow for the whole move at the commanded speed, plus acceleration margin.
+        self.settle(timeout=15 + 1.5 * math.dist(current, target) / (feed_mm_min / 60))
+
     def backlog(self):
         """Estimated seconds of queued motion not yet executed."""
         return max(0.0, self.busy_until - time.monotonic())
 
-    def settle(self):
+    def settle(self, timeout=15):
         """Block until every queued move has finished."""
-        self.command("M400", timeout=15)
+        self.command("M400", timeout=timeout)
         self.busy_until = 0.0
 
 
@@ -218,6 +255,12 @@ class SimArm:
 
     def jog(self, delta, feed_mm_min, wait=True):
         self.pos = Position(*(a + b for a, b in zip(self.pos, delta)))
+
+    def move_to(self, target, feed_mm_min):
+        target = Position(*(float(v) for v in target))
+        if not all(map(math.isfinite, target)):  # Same rule as the real arm, so dry runs are honest.
+            raise ValueError(f"Invalid move: {target}")
+        self.pos = target
 
     def backlog(self):
         return 0.0
